@@ -7,12 +7,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
+import rikka.shizuku.Shizuku
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -105,6 +108,14 @@ class LauncherActivity : ComponentActivity() {
     private var windowCounter = 0
     private val homeRoleLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+    private var shizukuHintShown = false
+    private val shizukuBinderListener = Shizuku.OnBinderReceivedListener { runOnUiThread { ensureShizukuPermission() } }
+    private val shizukuPermissionListener =
+        Shizuku.OnRequestPermissionResultListener { _, grant ->
+            runOnUiThread {
+                toast(if (grant == PackageManager.PERMISSION_GRANTED) "Shizuku: доступ надано, вікна увімкнено" else "Shizuku: доступ відхилено")
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,6 +125,10 @@ class LauncherActivity : ComponentActivity() {
         launchableApps = loadLaunchableApps()
         recentComponentIds = readRecentComponents()
         requestDefaultHomeIfNeeded()
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
+            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+        }
         val initialTheme = DesktopTheme.fromId(preferences.getString(KEY_THEME, DesktopTheme.VENTURA.id))
 
         setContent {
@@ -148,7 +163,22 @@ class LauncherActivity : ComponentActivity() {
         if (::preferences.isInitialized) {
             launchableApps = loadLaunchableApps()
             recentComponentIds = readRecentComponents()
+            ensureShizukuPermission()
         }
+    }
+
+    override fun onDestroy() {
+        runCatching {
+            Shizuku.removeBinderReceivedListener(shizukuBinderListener)
+            Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        }
+        super.onDestroy()
+    }
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private fun ensureShizukuPermission() {
+        if (ShizukuWindows.isRunning() && !ShizukuWindows.hasPermission()) ShizukuWindows.requestPermission()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -197,6 +227,27 @@ class LauncherActivity : ComponentActivity() {
      */
     private fun launchAppWithSuggestedBounds(app: LauncherApp) {
         rememberRecentApp(app)
+        if (ShizukuWindows.isReady()) {
+            Thread {
+                val result = ShizukuWindows.startFreeform(app.packageName, app.activityName)
+                if (!result.ok) runOnUiThread {
+                    toast("Shizuku: " + result.message)
+                    launchViaActivityOptions(app)
+                }
+            }.start()
+            return
+        }
+        if (!shizukuHintShown) {
+            shizukuHintShown = true
+            toast(
+                if (ShizukuWindows.isRunning()) "Shizuku запущено, але немає доступу — дозвольте його у вікні Shizuku"
+                else "Для вікон запустіть Shizuku (бездротове налагодження) і дозвольте йому доступ"
+            )
+        }
+        launchViaActivityOptions(app)
+    }
+
+    private fun launchViaActivityOptions(app: LauncherApp) {
         val metrics = resources.displayMetrics
         val w = metrics.widthPixels
         val h = metrics.heightPixels
