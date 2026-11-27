@@ -169,7 +169,8 @@ class LauncherActivity : ComponentActivity() {
                     widgets = widgets,
                     onPickWallpaper = { wallpaperPicker.launch("image/*") },
                     onResetWallpaper = ::resetWallpaper,
-                    onResizeLast = ::resizeLastWindow
+                    onResizeLast = ::resizeLastWindow,
+                    onDiagnose = ::runDiagnostics
                 )
             }
         }
@@ -226,6 +227,17 @@ class LauncherActivity : ComponentActivity() {
                     wallpaper = bitmap.asImageBitmap()
                 }
             }
+        }.start()
+    }
+
+    private fun runDiagnostics(done: (String) -> Unit) {
+        if (!ShizukuWindows.isReady()) {
+            done("Shizuku не запущено або немає доступу.")
+            return
+        }
+        Thread {
+            val text = ShizukuWindows.diagnose()
+            runOnUiThread { done(text) }
         }.start()
     }
 
@@ -470,7 +482,7 @@ private enum class DesktopTheme(val id: String, val label: String, val subtitle:
 
 private enum class MenuAction {
     ABOUT, THEMES, SETTINGS, HOME, FILES, SPOTLIGHT, FREEFORM, WINDOW_LIMITS, MISSION_CONTROL,
-    WALLPAPER, WALLPAPER_RESET, WIDGETS, WIN_SMALL, WIN_MEDIUM, WIN_LARGE, WIN_FULL
+    WALLPAPER, WALLPAPER_RESET, WIDGETS, WIN_SMALL, WIN_MEDIUM, WIN_LARGE, WIN_FULL, WIN_DIAG
 }
 
 private data class MenuEntry(val title: String, val action: MenuAction)
@@ -495,8 +507,10 @@ private fun HomeScreen(
     widgets: WidgetController,
     onPickWallpaper: () -> Unit,
     onResetWallpaper: () -> Unit,
-    onResizeLast: (Float, Float) -> Unit
+    onResizeLast: (Float, Float) -> Unit,
+    onDiagnose: ((String) -> Unit) -> Unit
 ) {
+    var diagnosticText by remember { mutableStateOf<String?>(null) }
     var widgetsDialogOpen by remember { mutableStateOf(false) }
     var openedMenu by remember { mutableStateOf<String?>(null) }
     var showThemes by remember { mutableStateOf(false) }
@@ -559,6 +573,7 @@ private fun HomeScreen(
             MenuAction.WIN_MEDIUM -> { openedMenu = null; onResizeLast(0.50f, 0.66f) }
             MenuAction.WIN_LARGE -> { openedMenu = null; onResizeLast(0.72f, 0.84f) }
             MenuAction.WIN_FULL -> { openedMenu = null; onResizeLast(1.0f, 0.94f) }
+            MenuAction.WIN_DIAG -> { openedMenu = null; diagnosticText = "Збираю дані…"; onDiagnose { diagnosticText = it } }
             MenuAction.MISSION_CONTROL -> {
                 openedMenu = null
                 launchpadOpen = false
@@ -615,6 +630,28 @@ private fun HomeScreen(
         DesktopWidgets(
             widgets = widgets,
             modifier = Modifier.align(Alignment.TopEnd).padding(top = 42.dp, end = 14.dp, bottom = 110.dp)
+        )
+    }
+
+    diagnosticText?.let { text ->
+        val ctx = LocalContext.current
+        AlertDialog(
+            onDismissRequest = { diagnosticText = null },
+            title = { Text("Діагностика вікон") },
+            confirmButton = { TextButton(onClick = { diagnosticText = null }) { Text("Закрити") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    runCatching {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("diagnostics", text))
+                    }
+                }) { Text("Копіювати") }
+            },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(text, fontSize = 10.sp, lineHeight = 13.sp)
+                }
+            }
         )
     }
 
@@ -1015,7 +1052,8 @@ private fun MenuBar(
                     MenuEntry("Розмір вікна: малий", MenuAction.WIN_SMALL),
                     MenuEntry("Розмір вікна: середній", MenuAction.WIN_MEDIUM),
                     MenuEntry("Розмір вікна: великий", MenuAction.WIN_LARGE),
-                    MenuEntry("Розмір вікна: на весь екран", MenuAction.WIN_FULL)
+                    MenuEntry("Розмір вікна: на весь екран", MenuAction.WIN_FULL),
+                    MenuEntry("Діагностика вікон…", MenuAction.WIN_DIAG)
                 )
                 "Edit" -> listOf(
                     MenuEntry("Віджети…", MenuAction.WIDGETS),

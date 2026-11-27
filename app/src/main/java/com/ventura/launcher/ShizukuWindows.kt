@@ -12,7 +12,7 @@ object ShizukuWindows {
     const val REQUEST_CODE = 7001
     private const val WINDOWING_MODE_FREEFORM = 5
 
-    data class Result(val ok: Boolean, val message: String)
+    data class Result(val ok: Boolean, val message: String, val output: String = "")
 
     private var settingsApplied = false
 
@@ -53,6 +53,18 @@ object ShizukuWindows {
         exec(cmd)
     }
 
+    /** Blocking: collects window / focus / keyboard state for troubleshooting. */
+    fun diagnose(): String {
+        val cmd = "echo '== settings =='; " +
+            "settings get global enable_freeform_support; settings get global force_resizable_activities; " +
+            "getprop ro.build.version.release; getprop ro.product.model; " +
+            "echo '== tasks =='; dumpsys activity recents | grep -E 'Recent #|Task\\{' | head -24; " +
+            "echo '== focus =='; dumpsys window | grep -E 'mCurrentFocus|mFocusedApp|imeLayeringTarget|imeInputTarget|mInputMethodTarget|mImeControlTarget' | head -8; " +
+            "echo '== keyboard =='; dumpsys input_method | grep -E 'mCurId|mCurFocusedWindow|mShowRequested|mInputShown|mCurAttribute' | head -8"
+        val r = exec(cmd)
+        return if (r.output.isNotBlank()) r.output else r.message
+    }
+
     private fun exec(command: String): Result = try {
         val method = Shizuku::class.java.getDeclaredMethod(
             "newProcess",
@@ -67,7 +79,7 @@ object ShizukuWindows {
         val code = process.waitFor()
         val text = (out + "\n" + err).trim()
         val failed = code != 0 || text.contains("Error", ignoreCase = true) || text.contains("Exception")
-        Result(!failed, text.lineSequence().firstOrNull { it.isNotBlank() } ?: "exit $code")
+        Result(!failed, text.lineSequence().firstOrNull { it.isNotBlank() } ?: "exit $code", text)
     } catch (t: Throwable) {
         Result(false, t.javaClass.simpleName + ": " + (t.message ?: ""))
     }
