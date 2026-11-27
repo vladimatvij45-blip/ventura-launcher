@@ -8,6 +8,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q project.zip -d proj
+      - name: Remove invalid weight import (weight is a RowScope/ColumnScope member)
+        run: sed -i '/^import androidx\.compose\.foundation\.layout\.weight$/d' proj/app/src/main/java/com/ventura/launcher/LauncherActivity.kt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
