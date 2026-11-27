@@ -229,7 +229,7 @@ class LauncherActivity : ComponentActivity() {
         rememberRecentApp(app)
         if (ShizukuWindows.isReady()) {
             Thread {
-                val result = ShizukuWindows.startFreeform(app.packageName, app.activityName)
+                val result = ShizukuWindows.startFreeform(app.packageName, app.activityName, nextWindowBounds())
                 if (!result.ok) runOnUiThread {
                     toast("Shizuku: " + result.message)
                     launchViaActivityOptions(app)
@@ -247,15 +247,20 @@ class LauncherActivity : ComponentActivity() {
         launchViaActivityOptions(app)
     }
 
-    private fun launchViaActivityOptions(app: LauncherApp) {
+    /** Compact window (~46% x 62% of the screen), cascaded so new windows don't fully overlap. */
+    private fun nextWindowBounds(): Rect {
         val metrics = resources.displayMetrics
         val w = metrics.widthPixels
         val h = metrics.heightPixels
-        val step = (28 * metrics.density).toInt()
+        val step = (26 * metrics.density).toInt()
         val shift = (windowCounter++ % 8) * step
-        val left = (w * 0.10f).toInt() + shift
-        val top = (h * 0.08f).toInt() + shift
-        val bounds = Rect(left, top, (left + w * 0.62f).toInt(), (top + h * 0.78f).toInt())
+        val left = (w * 0.14f).toInt() + shift
+        val top = (h * 0.14f).toInt() + shift
+        return Rect(left, top, left + (w * 0.46f).toInt(), top + (h * 0.62f).toInt())
+    }
+
+    private fun launchViaActivityOptions(app: LauncherApp) {
+        val bounds = nextWindowBounds()
         val intent = Intent(Intent.ACTION_MAIN)
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(ComponentName(app.packageName, app.activityName))

@@ -1,6 +1,7 @@
 package com.ventura.launcher
 
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import rikka.shizuku.Shizuku
 
 /**
@@ -27,14 +28,29 @@ object ShizukuWindows {
         runCatching { Shizuku.requestPermission(REQUEST_CODE) }
     }
 
-    /** Blocking: call from a background thread. */
-    fun startFreeform(packageName: String, activityName: String): Result {
+    /** Blocking: call from a background thread. Starts the app in a freeform window, then sizes it. */
+    fun startFreeform(packageName: String, activityName: String, bounds: Rect): Result {
         val component = "$packageName/$activityName".replace("'", "")
+        // Make sure system window/transition animations are on (open/close animations of the windows).
         val prefix = if (settingsApplied) "" else
-            "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; "
-        val result = exec("${prefix}am start --windowingMode $WINDOWING_MODE_FREEFORM -n '$component'")
-        if (result.ok) settingsApplied = true
+            "settings put global enable_freeform_support 1; settings put global force_resizable_activities 1; " +
+                "settings put global window_animation_scale 1.0; settings put global transition_animation_scale 1.0; " +
+                "settings put global animator_duration_scale 1.0; "
+        val result = exec("${prefix}am start -W --windowingMode $WINDOWING_MODE_FREEFORM -n '$component'")
+        if (!result.ok) return result
+        settingsApplied = true
+        resize(packageName, bounds)
         return result
+    }
+
+    /** Best effort: find the task of [packageName] and resize it. Errors are ignored. */
+    private fun resize(packageName: String, b: Rect) {
+        val pkg = packageName.replace("'", "")
+        val find = "tid=$(dumpsys activity recents | grep -m1 -E \"(A=([0-9]+:)?|cmp=)$pkg[ /]\" | " +
+            "sed -n 's/.*#\\([0-9][0-9]*\\) .*/\\1/p'); "
+        val cmd = find + "[ -n \"\$tid\" ] && (am task resize \$tid ${b.left} ${b.top} ${b.right} ${b.bottom} || " +
+            "am task resize \$tid ${b.left},${b.top},${b.right},${b.bottom})"
+        exec(cmd)
     }
 
     private fun exec(command: String): Result = try {
