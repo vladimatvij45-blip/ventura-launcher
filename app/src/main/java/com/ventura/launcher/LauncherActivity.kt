@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -89,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
@@ -96,6 +99,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -109,6 +113,12 @@ class LauncherActivity : ComponentActivity() {
     private val homeRoleLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
     private var shizukuHintShown = false
+    private var wallpaper by mutableStateOf<ImageBitmap?>(null)
+    private lateinit var widgets: WidgetController
+    private val wallpaperPicker =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) importWallpaper(uri)
+        }
     private val shizukuBinderListener = Shizuku.OnBinderReceivedListener { runOnUiThread { ensureShizukuPermission() } }
     private val shizukuPermissionListener =
         Shizuku.OnRequestPermissionResultListener { _, grant ->
@@ -124,6 +134,8 @@ class LauncherActivity : ComponentActivity() {
         preferences = getSharedPreferences("ventura_launcher", MODE_PRIVATE)
         launchableApps = loadLaunchableApps()
         recentComponentIds = readRecentComponents()
+        widgets = WidgetController(this, preferences)
+        wallpaper = loadSavedWallpaper()
         requestDefaultHomeIfNeeded()
         runCatching {
             Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener)
@@ -152,7 +164,12 @@ class LauncherActivity : ComponentActivity() {
                     onOpenWifiSettings = ::openWifiSettings,
                     onOpenBluetoothSettings = ::openBluetoothSettings,
                     onOpenDisplaySettings = ::openDisplaySettings,
-                    onOpenSoundSettings = ::openSoundSettings
+                    onOpenSoundSettings = ::openSoundSettings,
+                    wallpaper = wallpaper,
+                    widgets = widgets,
+                    onPickWallpaper = { wallpaperPicker.launch("image/*") },
+                    onResetWallpaper = ::resetWallpaper,
+                    onResizeLast = ::resizeLastWindow
                 )
             }
         }
@@ -165,6 +182,71 @@ class LauncherActivity : ComponentActivity() {
             recentComponentIds = readRecentComponents()
             ensureShizukuPermission()
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::widgets.isInitialized) widgets.start()
+    }
+
+    override fun onStop() {
+        if (::widgets.isInitialized) widgets.stop()
+        super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (::widgets.isInitialized && widgets.onActivityResult(requestCode, resultCode)) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private val wallpaperFile get() = File(filesDir, "wallpaper.jpg")
+
+    private fun loadSavedWallpaper(): ImageBitmap? = runCatching {
+        if (wallpaperFile.exists()) BitmapFactory.decodeFile(wallpaperFile.path)?.asImageBitmap() else null
+    }.getOrNull()
+
+    private fun importWallpaper(uri: android.net.Uri) {
+        Thread {
+            val bitmap = runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 2400) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            }.getOrNull()
+            runOnUiThread {
+                if (bitmap == null) {
+                    toast("Не вдалося відкрити це зображення")
+                } else {
+                    runCatching {
+                        wallpaperFile.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    }
+                    wallpaper = bitmap.asImageBitmap()
+                }
+            }
+        }.start()
+    }
+
+    private fun resetWallpaper() {
+        runCatching { wallpaperFile.delete() }
+        wallpaper = null
+    }
+
+    /** Resizes the most recently launched window (needs Shizuku). fw/fh are fractions of the screen. */
+    private fun resizeLastWindow(fw: Float, fh: Float) {
+        val last = recentComponentIds.firstOrNull()
+            ?.let { ComponentName.unflattenFromString(it)?.packageName }
+        if (last == null) { toast("Спершу відкрийте якийсь додаток"); return }
+        if (!ShizukuWindows.isReady()) { toast("Для зміни розміру потрібен Shizuku"); return }
+        val m = resources.displayMetrics
+        val top = (m.heightPixels * 0.06f).toInt()
+        val width = (m.widthPixels * fw).toInt()
+        val height = (m.heightPixels * fh).toInt().coerceAtMost(m.heightPixels - top)
+        val left = (m.widthPixels - width) / 2
+        val rect = Rect(left, top, left + width, top + height)
+        Thread { ShizukuWindows.resize(last, rect) }.start()
     }
 
     override fun onDestroy() {
@@ -387,7 +469,8 @@ private enum class DesktopTheme(val id: String, val label: String, val subtitle:
 }
 
 private enum class MenuAction {
-    ABOUT, THEMES, SETTINGS, HOME, FILES, SPOTLIGHT, FREEFORM, WINDOW_LIMITS, MISSION_CONTROL
+    ABOUT, THEMES, SETTINGS, HOME, FILES, SPOTLIGHT, FREEFORM, WINDOW_LIMITS, MISSION_CONTROL,
+    WALLPAPER, WALLPAPER_RESET, WIDGETS, WIN_SMALL, WIN_MEDIUM, WIN_LARGE, WIN_FULL
 }
 
 private data class MenuEntry(val title: String, val action: MenuAction)
@@ -407,8 +490,14 @@ private fun HomeScreen(
     onOpenWifiSettings: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
     onOpenDisplaySettings: () -> Unit,
-    onOpenSoundSettings: () -> Unit
+    onOpenSoundSettings: () -> Unit,
+    wallpaper: ImageBitmap?,
+    widgets: WidgetController,
+    onPickWallpaper: () -> Unit,
+    onResetWallpaper: () -> Unit,
+    onResizeLast: (Float, Float) -> Unit
 ) {
+    var widgetsDialogOpen by remember { mutableStateOf(false) }
     var openedMenu by remember { mutableStateOf<String?>(null) }
     var showThemes by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
@@ -463,6 +552,13 @@ private fun HomeScreen(
                 openedMenu = null
                 windowLimitsOpen = true
             }
+            MenuAction.WALLPAPER -> { openedMenu = null; onPickWallpaper() }
+            MenuAction.WALLPAPER_RESET -> { openedMenu = null; onResetWallpaper() }
+            MenuAction.WIDGETS -> { openedMenu = null; widgetsDialogOpen = true }
+            MenuAction.WIN_SMALL -> { openedMenu = null; onResizeLast(0.36f, 0.50f) }
+            MenuAction.WIN_MEDIUM -> { openedMenu = null; onResizeLast(0.50f, 0.66f) }
+            MenuAction.WIN_LARGE -> { openedMenu = null; onResizeLast(0.72f, 0.84f) }
+            MenuAction.WIN_FULL -> { openedMenu = null; onResizeLast(1.0f, 0.94f) }
             MenuAction.MISSION_CONTROL -> {
                 openedMenu = null
                 launchpadOpen = false
@@ -474,12 +570,7 @@ private fun HomeScreen(
     }
 
     Box(Modifier.fillMaxSize()) {
-        Image(
-            painter = painterResource(R.drawable.wallpaper_ventura),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        WallpaperImage(wallpaper, Modifier.fillMaxSize())
         when (theme) {
             DesktopTheme.VENTURA -> Unit
             DesktopTheme.MIDNIGHT -> Box(
@@ -521,11 +612,20 @@ private fun HomeScreen(
             )
             Spacer(Modifier.height(14.dp))
         }
+        DesktopWidgets(
+            widgets = widgets,
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 42.dp, end = 14.dp, bottom = 110.dp)
+        )
+    }
+
+    if (widgetsDialogOpen) {
+        WidgetsDialog(widgets = widgets, onDismiss = { widgetsDialogOpen = false })
     }
 
     if (launchpadOpen) {
         LaunchpadOverlay(
             apps = apps,
+            wallpaper = wallpaper,
             theme = theme,
             onLaunch = { app -> launchpadOpen = false; onLaunchApp(app) },
             onDismiss = { launchpadOpen = false }
@@ -889,6 +989,9 @@ private fun MenuBar(
                 MenuEntry("Про Ventura Launcher", MenuAction.ABOUT),
                 MenuEntry("Spotlight Search…", MenuAction.SPOTLIGHT),
                 MenuEntry("Обрати тему…", MenuAction.THEMES),
+                MenuEntry("Змінити шпалери…", MenuAction.WALLPAPER),
+                MenuEntry("Скинути шпалери", MenuAction.WALLPAPER_RESET),
+                MenuEntry("Віджети…", MenuAction.WIDGETS),
                 MenuEntry("Налаштування Android", MenuAction.SETTINGS),
                 MenuEntry("Вибрати домашній екран", MenuAction.HOME)
             ),
@@ -908,9 +1011,17 @@ private fun MenuBar(
                 "Window" -> listOf(
                     MenuEntry("Mission Control", MenuAction.MISSION_CONTROL),
                     MenuEntry("Відкрити у вільному вікні…", MenuAction.FREEFORM),
-                    MenuEntry("Світлофори й обмеження…", MenuAction.WINDOW_LIMITS)
+                    MenuEntry("Світлофори й обмеження…", MenuAction.WINDOW_LIMITS),
+                    MenuEntry("Розмір вікна: малий", MenuAction.WIN_SMALL),
+                    MenuEntry("Розмір вікна: середній", MenuAction.WIN_MEDIUM),
+                    MenuEntry("Розмір вікна: великий", MenuAction.WIN_LARGE),
+                    MenuEntry("Розмір вікна: на весь екран", MenuAction.WIN_FULL)
                 )
-                "Edit", "Help" -> listOf(MenuEntry("Про лаунчер", MenuAction.ABOUT))
+                "Edit" -> listOf(
+                    MenuEntry("Віджети…", MenuAction.WIDGETS),
+                    MenuEntry("Змінити шпалери…", MenuAction.WALLPAPER)
+                )
+                "Help" -> listOf(MenuEntry("Про лаунчер", MenuAction.ABOUT))
                 else -> emptyList()
             }
             MenuButton(
@@ -1230,10 +1341,93 @@ private fun ThemePicker(selected: DesktopTheme, onChoose: (DesktopTheme) -> Unit
     )
 }
 
+@Composable
+private fun WallpaperImage(wallpaper: ImageBitmap?, modifier: Modifier) {
+    if (wallpaper != null) {
+        Image(bitmap = wallpaper, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
+    } else {
+        Image(
+            painter = painterResource(R.drawable.wallpaper_ventura),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun DesktopWidgets(widgets: WidgetController, modifier: Modifier) {
+    val ids = widgets.ids
+    if (ids.isEmpty()) return
+    Column(
+        modifier = modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ids.forEach { id ->
+            val info = widgets.info(id) ?: return@forEach
+            val density = LocalContext.current.resources.displayMetrics.density
+            val heightDp = (info.minHeight / density).coerceIn(110f, 320f)
+            AndroidView(
+                factory = { ctx ->
+                    val view = widgets.createView(ctx, id)
+                        ?: android.view.View(ctx)
+                    (view as? android.appwidget.AppWidgetHostView)
+                        ?.updateAppWidgetSize(null, 300, heightDp.toInt(), 300, heightDp.toInt())
+                    view
+                },
+                modifier = Modifier.fillMaxWidth().height(heightDp.dp).clip(RoundedCornerShape(22.dp))
+            )
+        }
+    }
+}
+
+@Composable
+private fun WidgetsDialog(widgets: WidgetController, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val pm = context.packageManager
+    val providers = remember { widgets.installed() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Віджети") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Готово") } },
+        text = {
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                if (widgets.ids.isNotEmpty()) {
+                    Text("На робочому столі", fontWeight = FontWeight.Bold)
+                    widgets.ids.forEach { id ->
+                        val label = widgets.info(id)?.loadLabel(pm) ?: "Віджет"
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { widgets.remove(id) }) { Text("Видалити") }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                Text("Додати віджет", fontWeight = FontWeight.Bold)
+                if (providers.isEmpty()) Text("Віджетів не знайдено")
+                providers.forEach { provider ->
+                    val appName = runCatching {
+                        pm.getApplicationLabel(pm.getApplicationInfo(provider.provider.packageName, 0)).toString()
+                    }.getOrDefault("")
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clickable { widgets.add(provider); onDismiss() }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Text(provider.loadLabel(pm))
+                        if (appName.isNotEmpty()) Text(appName, fontSize = 12.sp, color = Color.Gray)
+                    }
+                }
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LaunchpadOverlay(
     apps: List<LauncherApp>,
+    wallpaper: ImageBitmap?,
     theme: DesktopTheme,
     onLaunch: (LauncherApp) -> Unit,
     onDismiss: () -> Unit
@@ -1250,12 +1444,7 @@ private fun LaunchpadOverlay(
     }
 
     Box(Modifier.fillMaxSize()) {
-        Image(
-            painter = painterResource(R.drawable.wallpaper_ventura),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().blur(28.dp)
-        )
+        WallpaperImage(wallpaper, Modifier.fillMaxSize().blur(28.dp))
         Box(Modifier.fillMaxSize().background(overlayColor.copy(alpha = .22f)))
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 18.dp)

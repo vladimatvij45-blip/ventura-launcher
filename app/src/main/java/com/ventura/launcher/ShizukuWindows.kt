@@ -43,8 +43,8 @@ object ShizukuWindows {
         return result
     }
 
-    /** Best effort: find the task of [packageName] and resize it. Errors are ignored. */
-    private fun resize(packageName: String, b: Rect) {
+    /** Best effort: find the task of [packageName] and resize it. Errors are ignored. Blocking. */
+    fun resize(packageName: String, b: Rect) {
         val pkg = packageName.replace("'", "")
         val find = "tid=$(dumpsys activity recents | grep -m1 -E \"(A=([0-9]+:)?|cmp=)$pkg[ /]\" | " +
             "sed -n 's/.*#\\([0-9][0-9]*\\) .*/\\1/p'); "
